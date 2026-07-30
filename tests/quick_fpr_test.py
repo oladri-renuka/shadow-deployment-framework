@@ -29,6 +29,8 @@ log = get_logger("quick_fpr_test")
 
 async def test_degradation_level(
     base_model,
+    X_train,
+    y_train,
     trees_reduction: float,  # 0.5 = half the trees, 1.0 = same trees
     num_deployments: int = 10,
 ) -> dict:
@@ -71,13 +73,21 @@ async def test_degradation_level(
             await metrics_aggregator.aggregate()
             await asyncio.sleep(1.5)  # Grace period
 
-            # Challenger: degraded (fewer trees)
+            # Challenger: degraded (fewer trees, potentially different training data)
             degraded_model = RandomForestRegressor(
                 n_estimators=int(50 * trees_reduction),
                 random_state=42,
             )
-            X_small, y_small = make_regression(n_samples=100, n_features=10, random_state=42)
-            degraded_model.fit(X_small, y_small)
+
+            # For "no degradation" test: Use same training data as champion
+            # For degradation tests: Use smaller training data to simulate poor training
+            if trees_reduction == 1.0:
+                # Same model, same data = true "no degradation"
+                degraded_model.fit(X_train, y_train)
+            else:
+                # Degraded: fewer trees AND/OR less training data
+                X_small, y_small = make_regression(n_samples=100, n_features=10, random_state=42)
+                degraded_model.fit(X_small, y_small)
 
             challenger = SklearnModelServer("v2", degraded_model, 10)
             model_registry.set_challenger(challenger)
@@ -144,7 +154,7 @@ async def main():
 
     for trees_factor, label in scenarios:
         print(f"Testing: {label}...")
-        result = await test_degradation_level(base_model, trees_factor, num_deployments=10)
+        result = await test_degradation_level(base_model, X_train, y_train, trees_factor, num_deployments=10)
         results.append((label, result))
         print(f"  Detection rate: {result['detection_rate']:.1%} ({result['detections']}/{result['deployments']})\n")
 
