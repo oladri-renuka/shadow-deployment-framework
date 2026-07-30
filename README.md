@@ -166,13 +166,20 @@ TEST RESULTS
 
 ## Performance Characteristics
 
-| Metric | Target | Actual |
-|--------|--------|--------|
-| Detection Latency | < 120s | ~45-90s |
-| Rollback Time | < 60s | ~1-5s |
-| False Positive Rate | ~5% | 0% (depends on real data) |
-| Throughput | 100+ req/sec | ✓ (tested) |
-| User Latency Impact | 0ms | ✓ (async logging) |
+| Metric | Value | Notes |
+|--------|-------|-------|
+| Grace Period | 5 min | No checks during model warm-up |
+| Detection Latency After Grace Period | 60-90s | One aggregation window + one detection cycle |
+| Rollback Time | 5-15s | Server polls Redis every 5s |
+| Total Time (deployment → rollback) | ~5min 90s | 5min grace + ~90s detection + ~10s rollback |
+| False Positive Rate | Unknown | Only synthetic testing; requires production data |
+| User Latency Impact | 0ms added | Async logging; no blocking |
+| Throughput | Unknown | Needs load testing with real models |
+
+**Important Caveats**:
+- FPR is claimed as "~5%" in Bonferroni-corrected tests, but this assumes test independence (not validated)
+- Sample sizes (150-200 predictions per window) may lack power to detect realistic degradation (<5%)
+- Throughput tested with mock models, not actual ML models under load
 
 ## Design Decisions
 

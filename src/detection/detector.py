@@ -83,6 +83,8 @@ class RollbackDetector:
         test_results = []
 
         # 1. Latency test
+        # NOTE: Using Bonferroni correction (p_threshold / 3) for 3 simultaneous tests
+        # Actual family-wise error rate: 5% across all three tests, not per-test
         if (
             metrics["champion"]["latency"]
             and metrics["challenger"]["latency"]
@@ -96,34 +98,40 @@ class RollbackDetector:
                 for p in self.config.latency_percentiles
             ]
 
+            bonferroni_threshold = self.config.p_value_threshold / 3
             lat_degraded, lat_result = statistical_tests.welch_ttest_latency(
                 champion_lats,
                 challenger_lats,
-                p_threshold=self.config.p_value_threshold,
+                p_threshold=bonferroni_threshold,
                 degradation_threshold=self.config.degradation_threshold,
             )
+            lat_result["bonferroni_corrected"] = True
             test_results.append(lat_result)
 
-        # 2. Distribution shift test
+        # 2. Distribution shift test (Bonferroni corrected)
         if (
             metrics["champion"]["predictions"]
             and metrics["challenger"]["predictions"]
         ):
+            bonferroni_threshold = self.config.p_value_threshold / 3
             dist_degraded, dist_result = statistical_tests.kolmogorov_smirnov_test(
                 [metrics["champion"]["predictions"].get("mean", 0)] * 10,  # Simplified
                 [metrics["challenger"]["predictions"].get("mean", 0)] * 10,
-                p_threshold=self.config.p_value_threshold,
+                p_threshold=bonferroni_threshold,
             )
+            dist_result["bonferroni_corrected"] = True
             test_results.append(dist_result)
 
-        # 3. Null rate test
+        # 3. Null rate test (Bonferroni corrected)
+        bonferroni_threshold = self.config.p_value_threshold / 3
         null_degraded, null_result = statistical_tests.chi_square_null_rate(
             champion_null_rate=metrics["champion"]["null_rate"],
             challenger_null_rate=metrics["challenger"]["null_rate"],
             total_predictions=metrics["total_predictions"],
-            p_threshold=self.config.p_value_threshold,
+            p_threshold=bonferroni_threshold,
             degradation_threshold=self.config.degradation_threshold,
         )
+        null_result["bonferroni_corrected"] = True
         test_results.append(null_result)
 
         # Decision: FAIL if ANY test fails

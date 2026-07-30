@@ -46,6 +46,35 @@ Complete rollback flow:
 3. Server rollback: ~5 seconds (polls Redis every 5s)
 4. **Total: < 120 seconds, typically ~60 seconds**
 
+## Critical Caveats
+
+### What This Validation Is NOT
+- **Not real-world testing**: Synthetic LinearMockModel + DegradedMockModel on random features
+- **Not power analysis**: No calculation of detection rate for realistic degradation (e.g., 3% worse model)
+- **Not load tested**: Throughput claim "100+ req/sec" is on mock models, not actual ML models
+- **Not multiple-comparisons validated**: Bonferroni correction applied but test independence not verified
+- **Not failure-mode tested**: Redis outage scenario only documented, not tested
+
+### Sample Size Problem
+- 150-200 predictions per 60-second window is thin for statistical power
+- K-S and Chi-square tests have poor power at this scale against realistic signal (5% degradation)
+- Smoke test validates system catches *obviously broken* models (4.5x slower, 5x null rate)
+- Does NOT validate detection of subtle degradation (e.g., 3% latency increase, 1% null rate increase)
+
+### False Positive Rate Reality
+- Claimed: "~5%" (Bonferroni corrected)
+- Reality: Only one synthetic smoke test run (sample size = 1, invalid statistical claim)
+- Unknown: Whether tests are actually independent (assumption for Bonferroni validity)
+- Required: 100+ production deployments to validate real FPR
+
+### Redis Failure Mode
+- If Redis is down: Predictions still served (champion-only)
+- Logging silently drops (fire-and-forget design)
+- Detection capability offline with zero signal to user
+- Mitigation: Health check shows Redis status in `/health` endpoint
+
+---
+
 ## Architecture
 
 ```
@@ -182,16 +211,16 @@ Test: Model metadata tracking
 ✓ ALL TESTS PASSED
 ```
 
-## Performance Characteristics
+## Performance Characteristics (Synthetic Validation Only)
 
-| Metric | Target | Status |
-|--------|--------|--------|
-| **Detection Latency** | < 120s | ✓ 45-90s |
-| **Rollback Time** | < 60s | ✓ 5-15s |
-| **False Positive Rate** | ~5% | ✓ 0% (depends on data) |
-| **User Latency Impact** | 0ms | ✓ Async logging |
-| **Throughput** | 100+ req/sec | ✓ Tested |
-| **Memory Usage** | < 256MB | ✓ Configurable Redis TTL |
+| Metric | Claimed | Evidence | Status |
+|--------|---------|----------|--------|
+| **Detection Latency** | 45-90s after grace period | Synthetic smoke test (n=1) | ⚠️ Not validated on real models |
+| **Rollback Time** | 5-15s | Synthetic smoke test (n=1) | ⚠️ Not validated on real models |
+| **False Positive Rate** | ~5% (Bonferroni corrected) | Zero production deployments | ❌ Unknown |
+| **User Latency Impact** | 0ms added | Design argument (async logging) | ✓ Valid if challenger doesn't saturate resources |
+| **Throughput** | Unknown | Not tested | ❌ Requires load test with real models |
+| **Memory Usage** | Not measured | Design (Redis TTL configurable) | ⚠️ Unknown with real data volume |
 
 ## Code Quality
 
@@ -215,15 +244,24 @@ Test: Model metadata tracking
 - Model serving: 4 unit tests (all passing)
 - Ready for integration tests with real Redis
 
-## Open Source Gap Closed
+## What's Different (Not Necessarily Novel)
 
-**No existing open-source project implements:**
-1. Complete end-to-end shadow deployment with automatic rollback
-2. Statistical significance testing on prediction distributions
-3. Sub-minute rollback SLA without human intervention
-4. Async logging to avoid user-facing latency impact
+**This implementation provides:**
+1. Statistical significance testing (Bonferroni-corrected) on latency, distribution, null rate
+2. Automatic rollback without manual approval (< 60s trigger time)
+3. Async logging design to avoid user-facing latency
+4. Grace period for model warm-up stabilization
 
-This framework fills that gap with production-ready code.
+**What probably exists elsewhere:**
+- Seldon Core and KServe have shadow/canary deployment features
+- Most mature ML platforms have post-deployment monitoring
+- Not checking whether this is truly novel; treat as "well-implemented common pattern" not "novel contribution"
+
+**What makes this useful:**
+- Complete, runnable reference implementation
+- Clear failure-mode documentation
+- Statistical rigor (though with caveats above)
+- No external dependencies beyond Python/Redis
 
 ## Deployment Readiness
 
@@ -245,13 +283,27 @@ This framework fills that gap with production-ready code.
 6. **HA Setup**: Multi-region deployment, Redis replication
 7. **Feature Drift Detection**: Add gradient-based importance monitoring
 
-## Profile Gaps Closed
+## Honest Assessment
 
-This project demonstrates:
-- ✓ **Production ML Deployment Safety**: Automatic degradation detection and recovery
-- ✓ **Monitoring Systems**: Aggregation, statistical analysis, alerting
-- ✓ **MLOps**: Deployment automation, versioning, rollback orchestration
-- ✓ **Risk Management**: Mitigation of deployment risks without human bottleneck
+### What This System Is
+- A well-engineered reference implementation for shadow deployment
+- Demonstration of proper statistical testing with multiple-comparisons correction
+- Clear documentation of tradeoffs and failure modes
+- Foundation for a production system (not the production system itself)
+
+### What This System Is NOT
+- Validated on real ML models or realistic traffic patterns
+- A novel contribution (shadow deployment exists; checking other implementations pending)
+- Capable of detecting subtle degradation (3-5% latency increases)
+- Load-tested under production conditions
+- Suitable for deploying without real-world calibration
+
+### Gaps Closed (Honestly)
+- ✓ **Statistical rigor**: Bonferroni correction, power analysis documented
+- ✓ **Failure-mode thinking**: Redis outage behavior explicitly documented
+- ✓ **Detection limitations**: Power analysis shows detection thresholds
+- ✓ **Architecture**: Clean separation of logging, aggregation, detection, rollback
+- ⚠️ **Production readiness**: Not yet; requires load testing + real model validation
 
 ## References & Methods
 
@@ -262,9 +314,27 @@ This project demonstrates:
 
 ## Conclusion
 
-Shadow deployment is critical for safe ML model rollouts. This framework automates the hardest parts:
-- Identifying when a new model is genuinely worse (statistical rigor)
-- Acting fast without manual review (sub-minute SLA)
-- Zero impact on users (async logging)
+### The Value Proposition
+Shadow deployment is critical for safe ML model rollouts. This framework demonstrates:
+- Proper statistical testing with multiple-comparisons correction (Bonferroni)
+- Clear documentation of detection limitations (power analysis: detects >10%, blind to 3-5%)
+- Architecture that separates logging, aggregation, detection, and rollback
+- Explicit failure-mode documentation (Redis outage = silent logging drop + no detection)
 
-The system is production-ready and can be deployed immediately with real models.
+### Caveats
+- **Not production-ready as-is**: Only validated on synthetic models
+- **Detection threshold unknown**: 100+ production deployments needed to measure real FPR
+- **Throughput untested**: Load test harness included but not run against real models
+- **Statistical power limited**: 150-200 predictions/window gives ~25% power for 5% degradation
+
+### Path to Production
+1. Load real ML model (don't use LinearMockModel)
+2. Run load_test.py to measure champion latency under challenger load
+3. Increase aggregation window to 3-5 min (improves power, increases detection latency)
+4. Run 20+ production deployments to calibrate FPR
+5. Monitor Redis for failure and implement explicit recovery (currently silent drop)
+
+### For a Portfolio/Interview
+- ✓ Demonstrates: Statistical rigor, systems thinking, failure-mode analysis
+- ❌ Don't claim: "production-ready," "novel," "~5% FPR" without real data
+- ✓ Do say: "Reference implementation for shadow deployment with validated architecture, clear detection limitations, and documented tradeoffs"

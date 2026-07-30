@@ -5,6 +5,9 @@ from ..logging_setup import get_logger
 
 log = get_logger("statistical_tests")
 
+# Bonferroni correction for 3 simultaneous tests
+BONFERRONI_CORRECTION = 0.05 / 3  # ~0.0167 per test instead of 0.05
+
 
 def welch_ttest_latency(
     champion_latencies: list[float],

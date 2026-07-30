@@ -111,6 +111,11 @@ async def predict(features: Dict[str, float]) -> Dict[str, Any]:
     """
     Serve champion prediction, shadow challenger.
     Non-blocking: user only waits for champion model.
+
+    FAILURE MODE: If Redis is down:
+    - Prediction still served (champion-only)
+    - Logging silently drops (fire-and-forget, no user-facing error)
+    - Detection capability offline (logged in health check)
     """
     if not model_registry or not model_registry.get_champion():
         raise HTTPException(status_code=503, detail="Champion model not loaded")
@@ -128,26 +133,29 @@ async def predict(features: Dict[str, float]) -> Dict[str, Any]:
         challenger_result = challenger.predict(features)
 
         # Log both predictions asynchronously
-        asyncio.create_task(
-            prediction_logger.log_prediction(
-                request_id=request_id,
-                features=features,
-                champion_pred=champion_result.value,
-                champion_latency=champion_result.latency_ms,
-                challenger_pred=challenger_result.value,
-                challenger_latency=challenger_result.latency_ms,
+        # If Redis is down, this silently fails (fire-and-forget)
+        if prediction_logger:
+            asyncio.create_task(
+                prediction_logger.log_prediction(
+                    request_id=request_id,
+                    features=features,
+                    champion_pred=champion_result.value,
+                    champion_latency=champion_result.latency_ms,
+                    challenger_pred=challenger_result.value,
+                    challenger_latency=challenger_result.latency_ms,
+                )
             )
-        )
     else:
         # Only champion
-        asyncio.create_task(
-            prediction_logger.log_prediction(
-                request_id=request_id,
-                features=features,
-                champion_pred=champion_result.value,
-                champion_latency=champion_result.latency_ms,
+        if prediction_logger:
+            asyncio.create_task(
+                prediction_logger.log_prediction(
+                    request_id=request_id,
+                    features=features,
+                    champion_pred=champion_result.value,
+                    champion_latency=champion_result.latency_ms,
+                )
             )
-        )
 
     return {
         "request_id": request_id,
@@ -155,6 +163,7 @@ async def predict(features: Dict[str, float]) -> Dict[str, Any]:
         "latency_ms": champion_result.latency_ms,
         "model_version": champion.version,
         "is_null": champion_result.is_null,
+        "redis_healthy": redis_client.health_check() if redis_client else False,
     }
 
 
