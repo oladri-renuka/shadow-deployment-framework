@@ -60,12 +60,12 @@ class DegradedMockModel(LinearMockModel):
 
     def __init__(self, version: str, feature_count: int = 10):
         super().__init__(version, feature_count, noise=0.5)
-        self.degradation_factor = 2.0  # 2x latency
+        self.degradation_factor = 3.0  # 3x latency
 
     def predict(self, features: Dict[str, Any]) -> PredictionResult:
         """Add artificial latency to simulate degradation."""
         # Simulate slow model
-        time.sleep(0.01 * self.degradation_factor)
+        time.sleep(0.05 * self.degradation_factor)
 
         # Call parent and adjust result
         result = super().predict(features)
