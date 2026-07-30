@@ -21,7 +21,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from src.config import get_config
 from src.logging_setup import setup_logging, get_logger
-from src.storage.redis import RedisClient
+from src.storage.mock_redis import MockRedisClient
 from src.models.registry import ModelRegistry
 from src.models.mock import LinearMockModel, DegradedMockModel
 from src.logging.prediction_logger import PredictionLogger
@@ -71,14 +71,13 @@ async def run_load_test(
     config = get_config()
     config.detection.window_seconds = 10
 
-    try:
-        redis_client = RedisClient(config.redis)
-    except Exception as e:
-        log.error("redis_connection_failed", error=str(e))
-        return {"status": "failed", "reason": "Redis not available"}
+    redis_client = MockRedisClient(config)
 
     # Clear for clean test
-    redis_client.client.flushall()
+    if hasattr(redis_client, 'flush_all'):
+        redis_client.flush_all()
+    elif hasattr(redis_client.client, 'flushall'):
+        redis_client.client.flushall()
 
     model_registry = ModelRegistry()
     prediction_logger = PredictionLogger(redis_client, config.logging)
