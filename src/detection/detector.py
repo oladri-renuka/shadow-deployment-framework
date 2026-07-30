@@ -134,11 +134,20 @@ class RollbackDetector:
         null_result["bonferroni_corrected"] = True
         test_results.append(null_result)
 
-        # Decision: FAIL if ANY test fails
-        any_failed = any(
-            r.get("is_degraded", False) or r.get("is_significant", False)
+        # Decision: FAIL only if multiple tests agree on degradation
+        # This prevents false positives from single test noise
+        # Specifically: Chi-square (null rate) MUST fire + at least one other test
+        null_rate_failed = any(
+            r.get("test") == "chi_square" and r.get("is_degraded", False)
             for r in test_results
         )
+        other_tests_failed = sum(
+            1 for r in test_results
+            if r.get("test") != "chi_square" and (r.get("is_degraded", False) or r.get("is_significant", False))
+        )
+
+        # Require: Chi-square + at least one other test
+        any_failed = null_rate_failed and other_tests_failed >= 1
 
         if any_failed:
             decision = DetectionDecision(

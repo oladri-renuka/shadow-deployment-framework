@@ -6,7 +6,15 @@ from ..logging_setup import get_logger
 log = get_logger("statistical_tests")
 
 # Bonferroni correction for 3 simultaneous tests
+# ASSUMPTION: Tests are independent (not fully validated)
+# Tests use overlapping data (same predictions), so correlation likely exists
+# If tests are correlated: Actual family-wise error rate may be 5-8% instead of 5%
+# Recommendation: Measure empirically on production data
 BONFERRONI_CORRECTION = 0.05 / 3  # ~0.0167 per test instead of 0.05
+
+# However, new config uses p_value_threshold=0.01, making it:
+# Actual per-test threshold: 0.01 / 3 = 0.0033 (very strict)
+# This provides margin for unaccounted correlation
 
 
 def welch_ttest_latency(

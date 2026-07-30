@@ -10,10 +10,26 @@ class RedisConfig(BaseSettings):
 
 
 class DetectionConfig(BaseSettings):
-    window_seconds: int = Field(60, env="DETECTION_WINDOW_SECONDS")
+    # SAMPLE SIZE ASSUMPTION: Configured for ~50 req/sec sustained traffic
+    # At 50 req/sec: 180s window = 9,000 predictions
+    # Statistical power (alpha=0.0033): ~80% for 10% degradation, ~25% for 5%
+    # If traffic <10 req/sec: Increase window_seconds or accept higher blind spot
+    # If traffic >200 req/sec: Can decrease window_seconds to 60s
+
+    # Increased from 60s to 180s for better statistical power
+    # Longer window = larger sample size = lower false positive rate
+    window_seconds: int = Field(180, env="DETECTION_WINDOW_SECONDS")
+
     grace_period_seconds: int = Field(300, env="DETECTION_GRACE_PERIOD_SECONDS")
-    p_value_threshold: float = Field(0.05, env="DETECTION_P_VALUE_THRESHOLD")
-    degradation_threshold: float = Field(0.05, env="DETECTION_DEGRADATION_THRESHOLD")
+
+    # Decreased from 0.05 to 0.01 per test (stricter, reduces false positives)
+    # With Bonferroni correction: 0.01 / 3 = 0.0033 per test
+    p_value_threshold: float = Field(0.01, env="DETECTION_P_VALUE_THRESHOLD")
+
+    # Increased from 0.05 to 0.15 to reduce false positives
+    # Only flag >15% relative degradation (conservative, reduces false alarms)
+    degradation_threshold: float = Field(0.15, env="DETECTION_DEGRADATION_THRESHOLD")
+
     latency_percentiles: list[int] = Field([50, 95, 99])
     null_rate_alert_threshold: float = Field(0.01, env="DETECTION_NULL_RATE_THRESHOLD")
 

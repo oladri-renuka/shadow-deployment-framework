@@ -56,22 +56,70 @@ class LinearMockModel(ModelServer):
 
 
 class DegradedMockModel(LinearMockModel):
-    """Mock model that's intentionally degraded: adds noise, increases latency."""
+    """Mock model with realistic degradation patterns."""
 
-    def __init__(self, version: str, feature_count: int = 10):
-        super().__init__(version, feature_count, noise=0.5)
-        self.degradation_factor = 3.0  # 3x latency
+    def __init__(self, version: str, feature_count: int = 10, degradation_type: str = "error_rate"):
+        """
+        Args:
+            degradation_type: How the model is degraded
+              - 'error_rate': Increase null predictions (10% of requests fail)
+              - 'accuracy_loss': Add prediction noise (bigger errors)
+              - 'latency': Slower inference (3x)
+              - 'combined': Mix of all above (realistic scenario)
+        """
+        super().__init__(version, feature_count, noise=0.2)
+        self.degradation_type = degradation_type
 
     def predict(self, features: Dict[str, Any]) -> PredictionResult:
-        """Add artificial latency to simulate degradation."""
-        # Simulate slow model
-        time.sleep(0.05 * self.degradation_factor)
+        """Predict with degradation."""
+        start_time = time.time()
 
-        # Call parent and adjust result
-        result = super().predict(features)
+        try:
+            # Extract features
+            feature_vector = np.array(
+                [features.get(f"feature_{i}", 0.0) for i in range(self.feature_count)]
+            )
 
-        # Add more noise to predictions
-        if result.value is not None:
-            result.value = float(result.value + np.random.normal(0, 1.0))
+            # Simulate error/crash (10% of requests)
+            if self.degradation_type in ["error_rate", "combined"]:
+                if np.random.random() < 0.10:  # 10% error rate
+                    latency_ms = (time.time() - start_time) * 1000
+                    self._record_prediction(latency_ms)
+                    return PredictionResult(
+                        value=None,
+                        latency_ms=latency_ms,
+                        metadata={"error": "model_error"},
+                        is_null=True,
+                    )
 
-        return result
+            # Forward pass with increased noise
+            if self.degradation_type in ["accuracy_loss", "combined"]:
+                prediction = float(np.dot(self.weights, feature_vector) + self.bias)
+                prediction += np.random.normal(0, 2.0)  # 4x more noise than champion
+            else:
+                prediction = float(np.dot(self.weights, feature_vector) + self.bias)
+
+            # Simulate latency degradation
+            if self.degradation_type in ["latency", "combined"]:
+                time.sleep(0.05)  # Add 50ms latency
+
+            latency_ms = (time.time() - start_time) * 1000
+
+            self._record_prediction(latency_ms)
+
+            return PredictionResult(
+                value=prediction,
+                latency_ms=latency_ms,
+                metadata={"model_version": self.version, "degradation": self.degradation_type},
+                is_null=False,
+            )
+
+        except Exception as e:
+            latency_ms = (time.time() - start_time) * 1000
+            self._record_prediction(latency_ms)
+            return PredictionResult(
+                value=None,
+                latency_ms=latency_ms,
+                metadata={"error": str(e)},
+                is_null=True,
+            )

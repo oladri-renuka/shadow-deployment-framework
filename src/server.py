@@ -87,9 +87,24 @@ async def health_check() -> Dict[str, Any]:
         return {"status": "initializing"}
 
     redis_healthy = redis_client.health_check()
+
+    # Detect if detection capability is online
+    detection_online = redis_healthy and model_registry.has_challenger()
+
+    status = "healthy"
+    if not redis_healthy:
+        status = "degraded"
+        log.warning("health_check_failed", reason="Redis unavailable")
+    if not detection_online and model_registry.has_challenger():
+        status = "degraded"
+        log.warning("health_check_failed", reason="Detection offline - Redis unavailable")
+
     return {
-        "status": "healthy" if redis_healthy else "degraded",
+        "status": status,
         "redis": "ok" if redis_healthy else "error",
+        "detection_online": detection_online,
+        "champion_loaded": model_registry.get_champion() is not None,
+        "challenger_loaded": model_registry.has_challenger(),
     }
 
 
@@ -123,6 +138,11 @@ async def predict(features: Dict[str, float]) -> Dict[str, Any]:
     request_id = str(uuid.uuid4())
     champion = model_registry.get_champion()
     challenger = model_registry.get_challenger()
+
+    # Check Redis health (don't block on it)
+    redis_healthy = redis_client.health_check() if redis_client else False
+    if not redis_healthy:
+        log.warning("DETECTION_OFFLINE", reason="Redis unavailable")
 
     # Run champion (synchronous, user waits)
     champion_result = champion.predict(features)
