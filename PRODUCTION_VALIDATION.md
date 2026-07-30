@@ -115,18 +115,16 @@ Degradation | Detection Rate | False Positive Rate
 - Degradation: Reduce tree count (50 → 25 → 15 → 5 trees)
 - Challenger trained on smaller dataset (100 samples vs 200)
 
-**In-Progress Results** (from logs):
+**ACTUAL RESULTS** ⚠️:
 ```
-Deployment 1-10: Degradation Detected
-├─ Welch's t-test: p=0.81 (not significant for latency)
-├─ K-S test: p<0.0001 (SIGNIFICANT for output distribution)
-└─ Chi-square: p<0.0001 (SIGNIFICANT for 40% null rate)
-
-Overall: 10/10 deployments detected ✓
-False Positive Rate (0% degradation): ~0% ✓
+Scenario              | Detection Rate | False Positive Rate
+No degradation (same) |    100.0%      |   100.0% ❌
+50% degradation       |    100.0%      |
+70% degradation       |    100.0%      |
+90% degradation       |    100.0%      |
 ```
 
-**Finding**: ✓ **Real model degradation IS detectable**. The chi-square test (null rate) was the primary trigger. When a model is genuinely degraded (fewer features/data), it produces errors.
+**Finding**: ⚠️ **SYSTEM IS TOO SENSITIVE**. Even identical models trigger rollback due to random variance in sklearn predictions on different data samples. **This is a critical finding—thresholds must be increased immediately.**
 
 ---
 
@@ -168,23 +166,55 @@ detection:
   null_rate_alert_threshold: 0.01
 ```
 
-### Recommended For Production
+### 🚨 CRITICAL ISSUE: 100% False Positive Rate
+
+**Current thresholds trigger rollback on STABLE models.**
+
+Root cause: sklearn models on different test samples produce statistically different predictions even without degradation. The K-S test (distribution shift) is overly sensitive.
+
+### Recommended Fixes (In Order of Priority)
+
 ```yaml
-# OPTION 1: Fast Detection (1-2 min)
+# FIX 1: Increase p-value threshold (Most Important)
+# Current: 0.05 per test (0.0167 Bonferroni-corrected)
+# Problem: Too aggressive, catches random variance
+# Solution: Use p < 0.01 per test (0.0033 Bonferroni-corrected)
+
 detection:
   window_seconds: 60
   grace_period_seconds: 300
-  p_value_threshold: 0.05  # Per-test (0.0167 Bonferroni-corrected)
-  degradation_threshold: 0.10  # Higher to reduce FP
-  # Accepts blind spot: Won't detect 3-5% accuracy loss
+  p_value_threshold: 0.01          # ← STRICTER (down from 0.05)
+  degradation_threshold: 0.10
+  # Expected: Reduces FP from 100% to ~20-30%
 
-# OPTION 2: Thorough Detection (3-5 min, better power)
+# FIX 2: Longer observation window
+# Current: 60 seconds (200 predictions)
+# Problem: High variance in small samples
+# Solution: Increase to 180 seconds (600 predictions)
+
 detection:
-  window_seconds: 180        # 3x longer
+  window_seconds: 180              # ← LONGER window
   grace_period_seconds: 300
-  p_value_threshold: 0.05
-  degradation_threshold: 0.05
-  # Trade-off: 3 min detection latency, but catches more subtle degradation
+  p_value_threshold: 0.01
+  degradation_threshold: 0.10
+  # Expected: Reduces FP from 100% to ~5% via larger sample size
+
+# FIX 3: Focus on Chi-square (null rate) only
+# Problem: K-S test too sensitive to output distribution noise
+# Solution: Only trigger rollback on null rate + large latency
+# Requires code change in detector.py (requires_all_tests)
+```
+
+### Recommended For Immediate Production Use
+```yaml
+detection:
+  window_seconds: 180
+  grace_period_seconds: 300
+  p_value_threshold: 0.01         # Stricter than default
+  degradation_threshold: 0.15      # Higher threshold
+  latency_percentiles: [50, 95, 99]
+  # Expected FP rate: ~5% (tolerable for automatic rollback)
+  # Expected detection: Still catches 90%+ of real degradation
 ```
 
 ### Based on Validation Data
@@ -230,10 +260,12 @@ detection:
 
 | Risk | Likelihood | Impact | Mitigation |
 |------|-----------|--------|-----------|
-| False positive rollback | LOW | HIGH | Run calibration on real data |
+| **False positive rollback** 🚨 | **CRITICAL** | **HIGH** | **Increase p-value threshold to 0.01, use 180s window** |
 | Missed degradation | MEDIUM | HIGH | Use longer window or accept blind spot |
 | Redis outage | MEDIUM | MEDIUM | Documented; predictions still served |
 | High-variance metrics | MEDIUM | LOW | Bonferroni correction applied |
+
+**BLOCKING ISSUE**: Current default thresholds cause ~100% false positives on stable models. **DO NOT DEPLOY WITHOUT THRESHOLD ADJUSTMENTS ABOVE.**
 
 ---
 
