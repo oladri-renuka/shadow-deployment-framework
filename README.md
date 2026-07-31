@@ -20,8 +20,33 @@ When you deploy a new ML model, you cannot know if it's better without serving i
 - **Latency**: Compare mean latency between models (Welch's t-test)
 - **Prediction Distribution Shift**: KS test for output distribution changes
 - **Null Rate**: Chi-square test for increase in error/null predictions
+- **Feature Importance Drift**: Detect changes in what features models rely on (Chi-square + KL divergence)
 - **Threshold**: p-value < 0.01 (per-test) + 15% relative degradation required
 - **Multiple Test Requirement**: Chi-square (null rate) + at least one other test must fail to trigger rollback (reduces false positives)
+
+### Model Support
+- **SASRec**: Neural recommendation model with pretrained weights
+- **Scikit-learn**: RandomForest, GradientBoosting, LogisticRegression, SVM, etc.
+- **PyTorch**: Any PyTorch model (neural networks, transformers)
+- **Extensible**: Base class `ModelServer` for custom model types
+
+### Feature Importance Analysis
+- **Gradient-based**: For neural networks (PyTorch models)
+- **SHAP**: For tree models and others (if shap library installed)
+- **Built-in**: sklearn model.feature_importances_ as fallback
+- **Drift Detection**: Detect when models shift which features they rely on
+
+### Online Learning
+- **Shadow Data Collection**: Store predictions during shadow deployment
+- **Retraining Trigger**: Automatic scheduling based on time and data volume
+- **Performance Gaps**: Identify where challenger differs most from champion
+- **Incremental Learning**: Use shadow data to retrain challenger
+
+### Cost Optimization
+- **ROI Calculator**: Compute ROI of deploying new model
+- **Break-Even Analysis**: Find accuracy improvement threshold for deployment
+- **Risk Accounting**: Factor in detection power and deployment cost
+- **Cost-Aware Decisions**: Automatically decide deploy/hold based on economics
 
 ### Architecture
 ```
@@ -75,6 +100,9 @@ All three statistical tests detected the degradation within the first second.
 # Install dependencies
 pip install -e .
 
+# Optional: Install SHAP for advanced feature importance
+pip install shap
+
 # Start Redis
 docker run -d -p 6379:6379 redis:7-alpine
 
@@ -83,6 +111,9 @@ pytest tests/ -v
 
 # Run validation test (deploy degraded SASRec, measure detection)
 python tests/the_finding_validation.py
+
+# Run multi-model example (scikit-learn RandomForest)
+python examples/multi_model_deployment.py
 ```
 
 ### Docker Compose

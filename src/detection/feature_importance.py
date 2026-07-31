@@ -1,6 +1,6 @@
 """
-Feature importance drift detection for recommendation models.
-Uses gradient-based approach (sensitive to input changes) for SASRec.
+Feature importance drift detection for multiple model types.
+Uses: SHAP for tree models, gradient-based for neural networks, built-in for sklearn.
 """
 
 from typing import Dict, Any, Optional
@@ -10,6 +10,14 @@ import numpy as np
 from ..logging_setup import get_logger
 
 log = get_logger("feature_importance")
+
+# Optional SHAP support
+try:
+    import shap
+    SHAP_AVAILABLE = True
+except ImportError:
+    SHAP_AVAILABLE = False
+    log.info("shap_not_installed_using_fallback")
 
 
 def compute_feature_importance_sasrec(
@@ -91,28 +99,101 @@ def compute_feature_importance_sklearn(
     model: Any,
     X: np.ndarray,
     feature_names: Optional[list[str]] = None,
+    use_shap: bool = True,
+    background_samples: int = 100,
 ) -> Dict[str, float]:
     """
-    Compute feature importance for sklearn models (tree-based, etc).
-    Uses model.feature_importances_ if available.
+    Compute feature importance for sklearn models.
+
+    First tries SHAP (TreeExplainer for trees, KernelExplainer fallback).
+    Falls back to model.feature_importances_ if available.
+
+    Args:
+        model: Fitted sklearn model
+        X: Training data for SHAP background
+        feature_names: Feature names for output
+        use_shap: Whether to try SHAP first
+        background_samples: Number of background samples for SHAP
     """
     try:
-        if not hasattr(model, "feature_importances_"):
-            log.warning("model_does_not_have_feature_importances")
-            return {}
-
-        importances = model.feature_importances_
-
         if feature_names is None:
-            feature_names = [f"feature_{i}" for i in range(len(importances))]
+            n_features = X.shape[1] if hasattr(X, "shape") else len(X[0])
+            feature_names = [f"feature_{i}" for i in range(n_features)]
+
+        # Try SHAP first if available
+        if use_shap and SHAP_AVAILABLE:
+            return _compute_shap_importance(model, X, feature_names, background_samples)
+
+        # Fall back to built-in feature importances
+        if hasattr(model, "feature_importances_"):
+            importances = model.feature_importances_
+            result = {}
+            for name, importance in zip(feature_names, importances):
+                result[name] = float(importance)
+            log.debug("sklearn_importance_computed", method="built_in", num_features=len(result))
+            return result
+
+        # Last resort: return empty
+        log.warning("no_feature_importance_method_available")
+        return {}
+
+    except Exception as e:
+        log.error("sklearn_importance_computation_failed", error=str(e))
+        return {}
+
+
+def _compute_shap_importance(
+    model: Any,
+    X: np.ndarray,
+    feature_names: list[str],
+    background_samples: int = 100,
+) -> Dict[str, float]:
+    """Compute SHAP-based feature importance."""
+    try:
+        # Select background data
+        if isinstance(X, np.ndarray):
+            if len(X) > background_samples:
+                background = X[np.random.choice(len(X), background_samples, replace=False)]
+            else:
+                background = X
+        else:
+            background = X[:background_samples]
+
+        # Detect model type and use appropriate explainer
+        model_name = type(model).__name__.lower()
+
+        if "random" in model_name or "tree" in model_name or "gradient" in model_name or "xgb" in model_name:
+            # Tree-based models: use TreeExplainer (fast)
+            try:
+                explainer = shap.TreeExplainer(model)
+                log.debug("using_shap_tree_explainer")
+            except Exception:
+                # Fall back to KernelExplainer for other tree-like models
+                explainer = shap.KernelExplainer(model.predict, shap.sample(background, 50))
+                log.debug("using_shap_kernel_explainer")
+        else:
+            # Other models: use KernelExplainer
+            explainer = shap.KernelExplainer(model.predict, shap.sample(background, 50))
+            log.debug("using_shap_kernel_explainer")
+
+        # Compute SHAP values for first sample
+        shap_values = explainer.shap_values(X[:1])
+
+        # Handle multi-class output
+        if isinstance(shap_values, list):
+            shap_values = shap_values[0]
+
+        # Compute mean absolute SHAP value per feature
+        importances = np.abs(shap_values[0])
+        importances = importances / (importances.sum() + 1e-6)
 
         result = {}
         for name, importance in zip(feature_names, importances):
             result[name] = float(importance)
 
-        log.debug("feature_importance_computed", num_features=len(result))
+        log.debug("shap_importance_computed", num_features=len(result))
         return result
 
     except Exception as e:
-        log.error("sklearn_importance_computation_failed", error=str(e))
+        log.error("shap_importance_computation_failed", error=str(e))
         return {}
