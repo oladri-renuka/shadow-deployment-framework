@@ -25,6 +25,7 @@ class Metrics:
         self.champion_nulls: int = 0
         self.challenger_nulls: int = 0
         self.total_predictions: int = 0
+        self.shadow_predictions: int = 0  # Track only shadow phase (with challenger)
 
     def add(
         self,
@@ -38,7 +39,10 @@ class Metrics:
 
         # Latency
         self.champion_latencies.append(champion_latency)
-        self.challenger_latencies.append(challenger_latency)
+
+        # Only count predictions in shadow phase (where challenger_latency > 0)
+        # Baseline predictions have challenger_latency=0 or not logged
+        has_challenger = challenger_latency > 0
 
         # Predictions
         if champion_pred is not None:
@@ -46,10 +50,13 @@ class Metrics:
         else:
             self.champion_nulls += 1
 
-        if challenger_pred is not None:
-            self.challenger_predictions.append(challenger_pred)
-        else:
-            self.challenger_nulls += 1
+        if has_challenger:
+            self.shadow_predictions += 1
+            self.challenger_latencies.append(challenger_latency)
+            if challenger_pred is not None:
+                self.challenger_predictions.append(challenger_pred)
+            else:
+                self.challenger_nulls += 1
 
     def compute(self, percentiles: List[int] = [50, 95, 99]) -> Dict[str, Any]:
         """Compute aggregated statistics."""
@@ -95,7 +102,7 @@ class Metrics:
                 "latency": latency_stats(self.challenger_latencies),
                 "predictions": prediction_stats(self.challenger_predictions),
                 "null_count": self.challenger_nulls,
-                "null_rate": self.challenger_nulls / self.total_predictions,
+                "null_rate": self.challenger_nulls / self.shadow_predictions if self.shadow_predictions > 0 else 0,
                 "prediction_count": len(self.challenger_predictions),
             },
         }
@@ -112,10 +119,13 @@ class MetricsAggregator:
     async def aggregate(self) -> Optional[Dict[str, Any]]:
         """Fetch recent predictions and compute metrics."""
         try:
+            log.info("aggregate_called")
             predictions = self.redis.get_recent_predictions(limit=10000)
 
+            log.info("predictions_fetched", count=len(predictions) if predictions else 0)
+
             if not predictions:
-                log.debug("no_predictions_to_aggregate")
+                log.info("no_predictions_to_aggregate")
                 return None
 
             # Parse and aggregate

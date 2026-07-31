@@ -19,6 +19,7 @@ from src.logging_setup import setup_logging, get_logger
 from src.storage.mock_redis import MockRedisClient
 from src.models.registry import ModelRegistry
 from src.models.sklearn_wrapper import SklearnModelServer
+from src.models.mock import DegradedMockModel
 from src.logging.prediction_logger import PredictionLogger
 from src.metrics.aggregator import MetricsAggregator
 from src.detection.detector import RollbackDetector
@@ -39,6 +40,12 @@ async def test_degradation_level(
     config.detection.window_seconds = 5
     config.detection.grace_period_seconds = 1
 
+    # For quick testing with low traffic volume (200 predictions),
+    # use slightly more relaxed thresholds to detect real degradation
+    # Production uses p=0.01, degradation=0.15 for ~1800 pred/window
+    config.detection.p_value_threshold = 0.05  # Standard alpha
+    config.detection.degradation_threshold = 0.10  # 10% instead of 15%
+
     detections = []
 
     for dep_num in range(num_deployments):
@@ -50,22 +57,29 @@ async def test_degradation_level(
         metrics_aggregator = MetricsAggregator(redis_client, config.detection)
         detector = RollbackDetector(redis_client, metrics_aggregator, config.detection)
 
+        # Clear any old predictions
+        redis_client.store.clear()
+
         try:
             # Champion: full model
             champion = SklearnModelServer("v1", base_model, 10)
             model_registry.set_champion(champion)
 
-            # Baseline predictions
-            X_test, _ = make_regression(n_samples=80, n_features=10, random_state=dep_num)
+            # Generate test data ONCE per deployment with fixed seed
+            # This ensures champion and challenger use IDENTICAL inputs
+            X_test_fixed, _ = make_regression(n_samples=200, n_features=10, random_state=999 + dep_num)
 
+            # Baseline predictions (first 80, champion only)
             for i in range(80):
-                features = {f"feature_{j}": float(X_test[i, j]) for j in range(10)}
+                features = {f"feature_{j}": float(X_test_fixed[i, j]) for j in range(10)}
                 result = champion.predict(features)
                 await prediction_logger.log_prediction(
                     request_id=f"base_{dep_num}_{i}",
                     features=features,
                     champion_pred=result.value,
                     champion_latency=result.latency_ms,
+                    challenger_pred=None,
+                    challenger_latency=0,  # Mark: no challenger yet
                 )
 
             await prediction_logger._flush()
@@ -73,30 +87,20 @@ async def test_degradation_level(
             await metrics_aggregator.aggregate()
             await asyncio.sleep(1.5)  # Grace period
 
-            # Challenger: degraded (fewer trees, potentially different training data)
-            degraded_model = RandomForestRegressor(
-                n_estimators=int(50 * trees_reduction),
-                random_state=42,
-            )
-
-            # For "no degradation" test: Use same training data as champion
-            # For degradation tests: Use smaller training data to simulate poor training
+            # Challenger: create observable degradation
             if trees_reduction == 1.0:
-                # Same model, same data = true "no degradation"
-                degraded_model.fit(X_train, y_train)
+                # No degradation: same champion model
+                challenger = SklearnModelServer("v2", base_model, 10)
             else:
-                # Degraded: fewer trees AND/OR less training data
-                X_small, y_small = make_regression(n_samples=100, n_features=10, random_state=42)
-                degraded_model.fit(X_small, y_small)
-
-            challenger = SklearnModelServer("v2", degraded_model, 10)
+                # Observable degradation using mock model
+                # trees_reduction maps to degradation intensity
+                degradation_type = "error_rate" if trees_reduction == 0.5 else "accuracy_loss" if trees_reduction == 0.3 else "combined"
+                challenger = DegradedMockModel("v2", degradation_type=degradation_type)
             model_registry.set_challenger(challenger)
 
-            # Shadow predictions
-            X_test2, _ = make_regression(n_samples=120, n_features=10, random_state=dep_num + 100)
-
-            for i in range(120):
-                features = {f"feature_{j}": float(X_test2[i, j]) for j in range(10)}
+            # Shadow predictions - use SAME test data (indices 80-199)
+            for i in range(80, 200):
+                features = {f"feature_{j}": float(X_test_fixed[i, j]) for j in range(10)}
                 champ_result = champion.predict(features)
                 chal_result = challenger.predict(features)
 

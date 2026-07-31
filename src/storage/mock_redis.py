@@ -6,6 +6,9 @@ Implements just enough of RedisClient interface for testing.
 import json
 from typing import Optional, Dict, Any, List
 from datetime import datetime, timedelta
+from ..logging_setup import get_logger
+
+log = get_logger("mock_redis")
 
 
 class MockRedisClient:
@@ -45,6 +48,7 @@ class MockRedisClient:
         self.store[key] = json.dumps(data)
         self.ttls[key] = datetime.utcnow() + timedelta(hours=ttl_hours)
         self.access_count += 1
+        log.debug("prediction_stored", key=key, challenger_pred=challenger_pred, challenger_latency_ms=challenger_latency)
         return True
 
     def get_prediction(self, request_id: str) -> Optional[dict]:
@@ -58,12 +62,17 @@ class MockRedisClient:
         """Fetch recent predictions."""
         # Filter expired, sort by insertion order (simplified)
         predictions = []
-        for key in sorted(self.store.keys())[-limit:]:
+        pred_keys = [k for k in sorted(self.store.keys()) if k.startswith("pred:")][-limit:]
+        log.debug("get_recent_predictions_keys", count=len(pred_keys), all_keys=len(self.store), limit=limit)
+        for key in pred_keys:
             if self._not_expired(key):
                 try:
-                    predictions.append(json.loads(self.store[key]))
-                except json.JSONDecodeError:
+                    pred = json.loads(self.store[key])
+                    predictions.append(pred)
+                except json.JSONDecodeError as e:
+                    log.error("json_decode_error", key=key, error=str(e))
                     continue
+        log.debug("get_recent_predictions_returned", count=len(predictions))
         return predictions
 
     def set_rollback_flag(self, reason: str, metrics_summary: str) -> bool:

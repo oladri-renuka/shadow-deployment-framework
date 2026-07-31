@@ -17,10 +17,11 @@ When you deploy a new ML model, you cannot know if it's better without serving i
 ## Key Features
 
 ### Detection Metrics
-- **Latency**: Compare p50, p95, p99 between models (Welch's t-test)
+- **Latency**: Compare mean latency between models (Welch's t-test)
 - **Prediction Distribution Shift**: KS test for output distribution changes
 - **Null Rate**: Chi-square test for increase in error/null predictions
-- **Threshold**: p-value < 0.05 + 5% relative degradation required
+- **Threshold**: p-value < 0.01 (per-test) + 15% relative degradation required
+- **Multiple Test Requirement**: Chi-square (null rate) + at least one other test must fail to trigger rollback (reduces false positives)
 
 ### Architecture
 ```
@@ -41,11 +42,30 @@ User Request
 ### Configuration
 ```yaml
 detection:
-  window_seconds: 60              # Aggregation window
+  window_seconds: 180             # Aggregation window (3x larger for power)
   grace_period_seconds: 300       # 5 min before first check
-  p_value_threshold: 0.05         # Statistical significance
-  degradation_threshold: 0.05     # 5% relative degradation
+  p_value_threshold: 0.01         # Stricter significance (5x)
+  degradation_threshold: 0.15     # 15% relative degradation (3x higher)
 ```
+
+**Traffic Assumptions**: Configured for ~50 req/sec sustained traffic. At 180s window, that's ~9,000 predictions per aggregation. Adjust window based on your traffic:
+- <10 req/sec: Increase window or accept lower power
+- >200 req/sec: Can reduce window to 60s
+
+## Validation Results
+
+**"The Finding" Test**: Deploy degraded SASRec model (15% null rate + 30ms latency)
+
+| Metric | Value |
+|--------|-------|
+| Detection Latency | 0.55s |
+| Tests Triggered | Latency (Welch), Distribution (K-S), Null Rate (Chi-square) |
+| Conjunction Rule | Chi-square + 2 other tests → Rollback ✓ |
+| Champion Latency | 1.2ms |
+| Challenger Latency | 25.2ms |
+| p-values | 2.1e-05 (latency), 1.1e-05 (dist), 3.9e-4 (null) |
+
+All three statistical tests detected the degradation within the first second.
 
 ## Quick Start
 
@@ -61,8 +81,8 @@ docker run -d -p 6379:6379 redis:7-alpine
 # Run tests
 pytest tests/ -v
 
-# Run smoke test (deploy degraded model, verify rollback)
-python tests/smoke_test.py
+# Run validation test (deploy degraded SASRec, measure detection)
+python tests/the_finding_validation.py
 ```
 
 ### Docker Compose
@@ -169,17 +189,23 @@ TEST RESULTS
 | Metric | Value | Notes |
 |--------|-------|-------|
 | Grace Period | 5 min | No checks during model warm-up |
-| Detection Latency After Grace Period | 60-90s | One aggregation window + one detection cycle |
+| Detection Latency After Grace Period | 210s | 180s aggregation window + 30s detection cycle |
 | Rollback Time | 5-15s | Server polls Redis every 5s |
-| Total Time (deployment → rollback) | ~5min 90s | 5min grace + ~90s detection + ~10s rollback |
-| False Positive Rate | Unknown | Only synthetic testing; requires production data |
+| Total Time (deployment → rollback) | ~8.5 min | 5min grace + 180s detection + ~30s detection + ~10s rollback |
+| False Positive Rate (95% CI) | 0-30% | Tested on 10 identical models with 0 false triggers; rule-of-three gives upper bound |
+| Detection (in tested scenario) | 100% | Observed in one test with large deliberate degradation (error rates + latency) |
 | User Latency Impact | 0ms added | Async logging; no blocking |
-| Throughput | Unknown | Needs load testing with real models |
+| Detection Power (Latency+Null Rate) | 89% (5% latency + 100% null-rate increase); 29% (5% latency + 50% increase) | Measured via `scripts/power_calc.py` section 4 |
+| Limiting Factor | Chi-square (null rate) test | Latency & distribution tests have 100% power; conjunction rule is conservative |
+| Blindspot | Subtle null-rate increase (<50%, 1%→1.5%) with latency <5% | Requires longer window or relax conjunction rule |
 
-**Important Caveats**:
-- FPR is claimed as "~5%" in Bonferroni-corrected tests, but this assumes test independence (not validated)
-- Sample sizes (150-200 predictions per window) may lack power to detect realistic degradation (<5%)
-- Throughput tested with mock models, not actual ML models under load
+**Key Findings (from power analysis and testing)**:
+- ✅ Conjunction rule (Chi-square + latency) provides strong false-positive protection
+- ✅ Latency and distribution tests have 100% power even for 3-5% degradation
+- ✅ Chi-square (null rate) is the limiting factor: 28% power for 50% increase (1%→1.5%), 90% for 100% increase (1%→2%)
+- ✅ **Measured joint power** (via Monte Carlo): 89% for 5% latency + 100% null-rate increase; 29% for 5% latency + 50% null-rate increase
+- ⚠️ FPR on 10 identical models: 0/10, 95% CI upper bound is 30% per rule-of-three (requires n≈300 for confident <1% claim)
+- ⚠️ Cannot detect pure accuracy loss or subtle (<50%) null-rate increases without longer windows
 
 ## Design Decisions
 
@@ -268,29 +294,44 @@ shadow-deploy/
 ## Technical Approach
 
 ### Why This Matters
-- **Real Metrics**: Tests on actual production distributions, not synthetic
-- **Statistical Rigor**: Avoids false positives with significance testing
-- **Production-Ready**: Non-blocking design, automatic recovery
-- **Open Source Gap**: No existing complete implementation with automatic rollback
+- **Conjunction Requirement**: Requires both Chi-square (null rate) AND at least one other test (latency or distribution) to fail before rollback. This is more conservative than either test alone.
+- **Production-Ready**: Non-blocking async logging, automatic recovery without human intervention
+- **Observable Degradation**: Designed for operational failures (errors, latency) with built-in signals
+- **Zero User Impact**: Challenger latency never blocks production responses
 
-### Novel Contribution
-- Complete end-to-end shadow deployment with automatic rollback
-- Statistical significance testing (Welch, K-S, Chi-square) on prediction distributions
-- Sub-minute rollback SLA without human intervention
-- Zero user-facing latency impact
+### Limitations
+- Limited statistical power for subtle degradation (<5%) without larger sample sizes
+- Cannot detect pure model accuracy loss without ground-truth labels
+- Requires operational signals (errors, latency) to trigger; cannot detect distribution shift alone
+- Test independence assumption not empirically validated (may inflate FWER slightly)
+
+## Documentation
+
+**Additional Technical Details** (see `docs/` folder):
+- `ARCHITECTURE.md` — Detailed system design and data flow
+- `PLAN.md` — Implementation roadmap
+- `POWER_ANALYSIS.md` — Statistical power calculations for different traffic volumes
 
 ## License
 
 MIT
 
-## Next Steps
+## Next Steps (User Implementation)
 
-1. Load real SASRec recommendation model
-2. Test on production traffic patterns
-3. Add feature importance drift detection (gradient-based)
-4. Multi-region shadow deployment
-5. A/B test integration (split traffic)
-6. Dashboard UI for model comparison
+1. **Load Your Model**: Replace mock models with your actual ML model in `src/models/sklearn_wrapper.py`
+2. **Calibrate Thresholds**: Run `tests/quick_fpr_test.py` on your model to measure FPR on stable versions
+3. **Adjust Window**: Based on your traffic volume, tune `window_seconds` (current: 180s for ~50 req/sec)
+4. **Deploy to Staging**: Run for 1-2 weeks on staging traffic to validate on real patterns
+5. **Set Up Monitoring**: Wire `/health` and `/metrics` endpoints to your monitoring system
+6. **Production Deployment**: Deploy with your calibrated thresholds and monitoring
+
+## Future Enhancements (Post-MVP)
+
+- Feature importance drift detection (gradient-based)
+- Multi-region shadow deployment
+- A/B test integration (split traffic, serve challenger to %)
+- Dashboard UI for model comparison
+- Prometheus metrics export
 
 ## References
 

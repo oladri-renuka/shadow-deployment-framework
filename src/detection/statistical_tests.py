@@ -5,6 +5,63 @@ from ..logging_setup import get_logger
 
 log = get_logger("statistical_tests")
 
+
+def feature_importance_drift(
+    champion_importances: Dict[str, float],
+    challenger_importances: Dict[str, float],
+    p_threshold: float = 0.05,
+    degradation_threshold: float = 0.15,
+) -> Tuple[bool, Dict[str, Any]]:
+    """
+    Detect drift in feature importance distributions between models.
+    Uses normalized importance vectors and compares their distributions via Chi-square.
+
+    Returns (is_degraded, details)
+    """
+    if not champion_importances or not challenger_importances:
+        return False, {"status": "insufficient_data", "test": "feature_importance_drift"}
+
+    try:
+        # Get common features
+        common_features = set(champion_importances.keys()) & set(challenger_importances.keys())
+        if len(common_features) < 3:
+            return False, {"status": "insufficient_features", "test": "feature_importance_drift"}
+
+        # Extract and normalize importances
+        champ_imp = np.array([champion_importances[f] for f in sorted(common_features)])
+        chal_imp = np.array([challenger_importances[f] for f in sorted(common_features)])
+
+        # Normalize to probability distributions
+        champ_imp = champ_imp / (champ_imp.sum() + 1e-6)
+        chal_imp = chal_imp / (chal_imp.sum() + 1e-6)
+
+        # Chi-square test on importance distributions
+        # Use add-ons for zero cells to avoid issues
+        champ_counts = np.maximum(champ_imp * 100, 0.5)  # Scale to pseudo-counts
+        chal_counts = np.maximum(chal_imp * 100, 0.5)
+
+        chi2_stat, p_value = stats.chisquare(chal_counts, champ_counts)
+
+        # Measure relative drift using KL divergence
+        kl_div = np.sum(chal_imp * np.log((chal_imp + 1e-6) / (champ_imp + 1e-6)))
+
+        is_significant = p_value < p_threshold
+        is_degraded = kl_div > degradation_threshold
+
+        return is_significant and is_degraded, {
+            "test": "feature_importance_drift",
+            "metric": "feature_importance",
+            "chi2_statistic": float(chi2_stat),
+            "p_value": float(p_value),
+            "kl_divergence": float(kl_div),
+            "num_features": len(common_features),
+            "is_significant": is_significant,
+            "is_degraded": is_degraded,
+        }
+    except Exception as e:
+        log.error("feature_importance_drift_failed", error=str(e))
+        return False, {"status": "test_failed", "error": str(e), "test": "feature_importance_drift"}
+
 # Bonferroni correction for 3 simultaneous tests
 # ASSUMPTION: Tests are independent (not fully validated)
 # Tests use overlapping data (same predictions), so correlation likely exists
@@ -111,6 +168,19 @@ def chi_square_null_rate(
 
         champion_non_nulls = total_predictions - champion_nulls
         challenger_non_nulls = total_predictions - challenger_nulls
+
+        # If neither model has any nulls, chi-square is undefined
+        # Return "not degraded" since there's no evidence of error rate increase
+        if champion_nulls == 0 and challenger_nulls == 0:
+            return False, {
+                "test": "chi_square",
+                "metric": "null_rate",
+                "status": "no_nulls",
+                "champion_null_rate": float(champion_null_rate),
+                "challenger_null_rate": float(challenger_null_rate),
+                "is_significant": False,
+                "is_degraded": False,
+            }
 
         # Contingency table
         contingency = np.array([[champion_nulls, champion_non_nulls], [challenger_nulls, challenger_non_nulls]])
